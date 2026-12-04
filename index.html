@@ -15,34 +15,37 @@
     button.primary:hover { background: #1d4ed8; }
     .err { color: #f87171; font-size: 0.9rem; margin-bottom: 10px; min-height: 20px; }
     .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; gap: 8px; }
-    .badge { font-size: 0.8rem; padding: 4px 10px; border-radius: 999px; background: #334155; }
-    .logout-btn { background: #475569; color: #fff; border: 0; border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 0.85rem; }
-    .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: #0f172a; border: 1px solid #334155; border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; }
-    .ch-num { font-weight: 700; color: #94a3b8; width: 32px; }
-    .ch-name { flex: 1; font-weight: 600; font-size: 0.98rem; word-break: break-word; }
-    .edit-btn { background: #334155; color: #e2e8f0; border: 0; border-radius: 8px; padding: 6px 9px; cursor: pointer; font-size: 0.8rem; }
-    .toggle-btn { min-width: 84px; padding: 9px 14px; border: 0; border-radius: 10px; font-weight: 700; cursor: pointer; font-size: 0.9rem; }
-    .on { background: #16a34a; color: #fff; }
-    .off { background: #334155; color: #cbd5e1; }
+    .badge { font-size: 0.8rem; padding: 4px 10px; border-radius: 999px; background: #334155; display: inline-block; margin-top: 4px; }
+    .logout-btn { background: #dc2626; color: #fff; border: 0; border-radius: 8px; padding: 8px 12px; cursor: pointer; font-size: 0.85rem; font-weight: 600; }
+    .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: #0f172a; border: 1px solid #334155; border-radius: 12px; padding: 12px; margin-bottom: 10px; }
+    .ch-info { flex: 1; min-width: 0; }
+    .ch-num { font-size: 0.75rem; color: #94a3b8; }
+    .ch-name { font-size: 1rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+    .edit-btn { background: transparent; border: 1px solid #475569; color: #cbd5e1; border-radius: 8px; padding: 6px 10px; font-size: 0.8rem; cursor: pointer; }
+    .toggle { width: 64px; height: 34px; border-radius: 999px; border: 0; font-weight: 700; cursor: pointer; transition: .2s; }
+    .toggle.on { background: #22c55e; color: #052e16; }
+    .toggle.off { background: #475569; color: #e2e8f0; }
+    .hidden { display: none; }
   </style>
 </head>
 <body>
-  <!-- หน้า 1: ล็อกอิน -->
-  <div class="card" id="loginView">
+
+  <!-- หน้า Login -->
+  <div class="card" id="loginCard">
     <h2>เข้าสู่ระบบควบคุมบอร์ด ESP32</h2>
-    <label>ชื่อผู้ใช้งาน (Username ของบอร์ด)</label>
-    <input type="text" id="usernameInput" placeholder="เช่น nat_lab01" autocomplete="username" />
-    <label>รหัสผ่าน (Password ของบอร์ด)</label>
-    <input type="password" id="passwordInput" placeholder="กรอกรหัสผ่าน" autocomplete="current-password" />
+    <label>ชื่อผู้ใช้ (Username)</label>
+    <input type="text" id="loginUser" placeholder="กรอกชื่อผู้ใช้ที่ตั้งในบอร์ด" autocomplete="off" />
+    <label>รหัสผ่าน (Password)</label>
+    <input type="password" id="loginPass" placeholder="กรอกรหัสผ่าน" />
     <div class="err" id="loginErr"></div>
-    <button class="primary" onclick="login()">เข้าสู่ระบบ</button>
+    <button class="primary" id="loginBtn" onclick="login()">เข้าสู่ระบบ</button>
   </div>
 
-  <!-- หน้า 2: ควบคุม 12 สวิตช์ -->
-  <div class="card" id="controlView" style="display:none;">
+  <!-- หน้าแผงควบคุม 12 สวิตช์ -->
+  <div class="card hidden" id="panelCard">
     <div class="topbar">
       <div>
-        <h2 style="margin:0;">แผงควบคุม 12 ช่อง</h2>
+        <h2 style="margin:0;">แผงควบคุม 12 สวิตช์</h2>
         <span class="badge" id="userBadge"></span>
       </div>
       <button class="logout-btn" onclick="logout()">ออกจากระบบ</button>
@@ -51,192 +54,198 @@
   </div>
 
   <script>
-    // แก้เป็น URL ของ Firebase Realtime Database ของคุณ (ไม่มี / ปิดท้าย)
     const DB_URL = "https://luma-link-default-rtdb.asia-southeast1.firebasedatabase.app";
     const NUM_CH = 12;
+    const STORAGE_KEY = "luma_link_session_v1";
 
     let currentUser = "";
     let states = Array(NUM_CH).fill(false);
     let names = Array.from({ length: NUM_CH }, (_, i) => `สวิตช์ที่ ${i + 1}`);
     let eventSource = null;
 
-    function userUrl(subPath) {
-      return `${DB_URL}/users/${encodeURIComponent(currentUser)}${subPath}.json`;
-    }
-
-    async function login() {
-      const u = document.getElementById("usernameInput").value.trim();
-      const p = document.getElementById("passwordInput").value;
+    // ฟังก์ชันเข้าสู่ระบบ (รองรับทั้งกดปุ่มเอง และ Auto-Login)
+    async function login(isAuto = false) {
+      const userInput = document.getElementById("loginUser");
+      const passInput = document.getElementById("loginPass");
       const errEl = document.getElementById("loginErr");
+      const btnEl = document.getElementById("loginBtn");
+
+      const u = userInput.value.trim();
+      const p = passInput.value;
       errEl.textContent = "";
 
       if (!u || !p) {
-        errEl.textContent = "กรุณากรอกชื่อผู้ใช้งานและรหัสผ่าน";
+        errEl.textContent = "กรุณากรอกชื่อผู้ใช้และรหัสผ่าน";
         return;
       }
 
+      btnEl.disabled = true;
+      btnEl.textContent = isAuto ? "กำลังเข้าสู่ระบบอัตโนมัติ..." : "กำลังตรวจสอบ...";
+
       try {
-        const res = await fetch(`${DB_URL}/users/${encodeURIComponent(u)}/password.json`);
-        const savedPass = await res.json();
-        if (savedPass && savedPass === p) {
-          currentUser = u;
-          showControlScreen();
-        } else {
-          errEl.textContent = "ชื่อผู้ใช้งานหรือรหัสผ่านไม่ถูกต้อง";
+        const res = await fetch(`${DB_URL}/users/${encodeURIComponent(u)}.json`);
+        const data = await res.json();
+
+        if (!data || data.password !== p) {
+          // ถ้ารหัสผิดหรือบอร์ดยังไม่เคยออนไลน์ ให้ล้างค่าจำเก่าออก
+          localStorage.removeItem(STORAGE_KEY);
+          errEl.textContent = "ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง (หรือบอร์ดยังไม่เคยออนไลน์)";
+          btnEl.disabled = false;
+          btnEl.textContent = "เข้าสู่ระบบ";
+          return;
         }
+
+        // บันทึก Session ลงเครื่องถาวรจนกว่าจะกดออกจากระบบ
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ user: u, pass: p }));
+
+        currentUser = u;
+        document.getElementById("userBadge").textContent = `บัญชี: ${u}`;
+        document.getElementById("loginCard").classList.add("hidden");
+        document.getElementById("panelCard").classList.remove("hidden");
+
+        // โหลดชื่อสวิตช์เดิมถ้ามีในฐานข้อมูล
+        if (data.names && Array.isArray(data.names)) {
+          for (let i = 0; i < NUM_CH; i++) {
+            if (data.names[i]) names[i] = data.names[i];
+          }
+        }
+        if (data.relays && Array.isArray(data.relays)) {
+          for (let i = 0; i < NUM_CH; i++) {
+            states[i] = Boolean(data.relays[i]);
+          }
+        }
+
+        renderSwitches();
+        startRealtimeSync();
       } catch (e) {
-        errEl.textContent = "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ กรุณาตรวจสอบอินเทอร์เน็ต";
+        errEl.textContent = "เชื่อมต่อฐานข้อมูลไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ต";
+      } finally {
+        btnEl.disabled = false;
+        btnEl.textContent = "เข้าสู่ระบบ";
       }
     }
 
+    // ออกจากระบบและล้างค่าที่จำไว้ในเครื่อง
     function logout() {
+      localStorage.removeItem(STORAGE_KEY);
       if (eventSource) {
         eventSource.close();
         eventSource = null;
       }
       currentUser = "";
-      document.getElementById("controlView").style.display = "none";
-      document.getElementById("loginView").style.display = "block";
+      document.getElementById("loginPass").value = "";
+      document.getElementById("loginErr").textContent = "";
+      document.getElementById("panelCard").classList.add("hidden");
+      document.getElementById("loginCard").classList.remove("hidden");
     }
 
-    async function showControlScreen() {
-      document.getElementById("loginView").style.display = "none";
-      document.getElementById("controlView").style.display = "block";
-      document.getElementById("userBadge").textContent = `บัญชี: ${currentUser} • Real-time`;
-
-      await loadInitialData();
-      renderList();
-      startRealtimeStream();
-    }
-
-    async function loadInitialData() {
-      const [relRes, nameRes] = await Promise.all([
-        fetch(userUrl("/relays")),
-        fetch(userUrl("/names"))
-      ]);
-      const relData = await relRes.json();
-      const nameData = await nameRes.json();
-
+    // สร้างรายการสวิตช์ 12 ช่อง
+    function renderSwitches() {
+      const list = document.getElementById("switchList");
+      list.innerHTML = "";
       for (let i = 0; i < NUM_CH; i++) {
-        if (relData && typeof relData[`r${i}`] === "boolean") {
-          states[i] = relData[`r${i}`];
-        }
-        if (nameData && typeof nameData[`n${i}`] === "string" && nameData[`n${i}`].trim() !== "") {
-          names[i] = nameData[`n${i}`];
-        }
-      }
-    }
-
-    function renderList() {
-      const container = document.getElementById("switchList");
-      container.innerHTML = "";
-
-      for (let i = 0; i < NUM_CH; i++) {
+        const isOn = states[i];
         const row = document.createElement("div");
         row.className = "switch-row";
         row.innerHTML = `
-          <span class="ch-num">#${i + 1}</span>
-          <span class="ch-name" id="lbl_${i}">${escapeHtml(names[i])}</span>
-          <button class="edit-btn" onclick="renameChannel(${i})">ตั้งชื่อ</button>
-          <button class="toggle-btn ${states[i] ? "on" : "off"}" id="btn_${i}" onclick="toggleChannel(${i})">
-            ${states[i] ? "เปิด" : "ปิด"}
+          <div class="ch-info">
+            <div class="ch-num">CH ${i + 1}</div>
+            <div class="ch-name" onclick="renameSwitch(${i})">${escapeHtml(names[i])}</div>
+          </div>
+          <button class="edit-btn" onclick="renameSwitch(${i})">แก้ชื่อ</button>
+          <button class="toggle ${isOn ? "on" : "off"}" onclick="toggleSwitch(${i})">
+            ${isOn ? "ON" : "OFF"}
           </button>
         `;
-        container.appendChild(row);
+        list.appendChild(row);
       }
     }
 
-    function updateChannelUI(i) {
-      const lbl = document.getElementById(`lbl_${i}`);
-      const btn = document.getElementById(`btn_${i}`);
-      if (lbl) lbl.textContent = names[i];
-      if (btn) {
-        btn.textContent = states[i] ? "เปิด" : "ปิด";
-        btn.className = `toggle-btn ${states[i] ? "on" : "off"}`;
+    // สลับสถานะเปิด-ปิดส่งขึ้น Firebase
+    async function toggleSwitch(idx) {
+      const nextState = !states[idx];
+      states[idx] = nextState;
+      renderSwitches();
+      try {
+        await fetch(`${DB_URL}/users/${encodeURIComponent(currentUser)}/relays/${idx}.json`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(nextState)
+        });
+      } catch (e) {
+        alert("ส่งคำสั่งไม่สำเร็จ กรุณาลองใหม่");
       }
     }
 
-    async function toggleChannel(i) {
-      const next = !states[i];
-      states[i] = next;
-      updateChannelUI(i);
-      await fetch(userUrl(`/relays/r${i}`), {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(next)
-      });
-    }
-
-    async function renameChannel(i) {
-      const newName = prompt(`ตั้งชื่อปุ่มที่ ${i + 1}:`, names[i]);
+    // เปลี่ยนชื่อสวิตช์แต่ละช่องและบันทึกลง Firebase
+    async function renameSwitch(idx) {
+      const newName = prompt(`ตั้งชื่อใหม่สำหรับ CH ${idx + 1}:`, names[idx]);
       if (newName === null) return;
       const trimmed = newName.trim();
       if (!trimmed) return;
-      names[i] = trimmed;
-      updateChannelUI(i);
-      await fetch(userUrl(`/names/n${i}`), {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(trimmed)
-      });
-    }
-
-    function startRealtimeStream() {
-      if (eventSource) eventSource.close();
-      eventSource = new EventSource(`${DB_URL}/users/${encodeURIComponent(currentUser)}.json`);
-
-      eventSource.addEventListener("put", (e) => {
-        const msg = JSON.parse(e.data);
-        applyStreamPatch(msg.path, msg.data);
-      });
-
-      eventSource.addEventListener("patch", (e) => {
-        const msg = JSON.parse(e.data);
-        applyStreamPatch(msg.path, msg.data);
-      });
-    }
-
-    function applyStreamPatch(path, data) {
-      if (!data) return;
-      if (path === "/") {
-        if (data.relays) {
-          for (let i = 0; i < NUM_CH; i++) {
-            if (typeof data.relays[`r${i}`] === "boolean") states[i] = data.relays[`r${i}`];
-          }
-        }
-        if (data.names) {
-          for (let i = 0; i < NUM_CH; i++) {
-            if (typeof data.names[`n${i}`] === "string") names[i] = data.names[`n${i}`];
-          }
-        }
-        renderList();
-      } else if (path === "/relays" && typeof data === "object") {
-        for (let i = 0; i < NUM_CH; i++) {
-          if (typeof data[`r${i}`] === "boolean") {
-            states[i] = data[`r${i}`];
-            updateChannelUI(i);
-          }
-        }
-      } else if (path && path.startsWith("/relays/r")) {
-        const idx = parseInt(path.replace("/relays/r", ""), 10);
-        if (!isNaN(idx) && typeof data === "boolean") {
-          states[idx] = data;
-          updateChannelUI(idx);
-        }
-      } else if (path && path.startsWith("/names/n")) {
-        const idx = parseInt(path.replace("/names/n", ""), 10);
-        if (!isNaN(idx) && typeof data === "string") {
-          names[idx] = data;
-          updateChannelUI(idx);
-        }
+      names[idx] = trimmed;
+      renderSwitches();
+      try {
+        await fetch(`${DB_URL}/users/${encodeURIComponent(currentUser)}/names/${idx}.json`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(trimmed)
+        });
+      } catch (e) {
+        alert("บันทึกชื่อไม่สำเร็จ");
       }
     }
 
+    // ซิงก์สถานะเรียลไทม์เมื่อมีการกดปุ่มจริงที่บอร์ด ESP32
+    function startRealtimeSync() {
+      if (eventSource) eventSource.close();
+      const url = `${DB_URL}/users/${encodeURIComponent(currentUser)}/relays.json`;
+      eventSource = new EventSource(url);
+
+      const handleUpdate = (e) => {
+        try {
+          const payload = JSON.parse(e.data);
+          if (!payload || payload.data === null) return;
+          if (payload.path === "/") {
+            if (Array.isArray(payload.data)) {
+              for (let i = 0; i < NUM_CH; i++) states[i] = Boolean(payload.data[i]);
+            }
+          } else {
+            const idx = parseInt(payload.path.replace("/", ""), 10);
+            if (!isNaN(idx) && idx >= 0 && idx < NUM_CH) {
+              states[idx] = Boolean(payload.data);
+            }
+          }
+          renderSwitches();
+        } catch (_) {}
+      };
+
+      eventSource.addEventListener("put", handleUpdate);
+      eventSource.addEventListener("patch", handleUpdate);
+    }
+
     function escapeHtml(str) {
-      return str.replace(/[&<>"']/g, (m) => ({
+      return str.replace(/[&<>"']/g, m => ({
         "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
       }[m]));
     }
+
+    // ตรวจสอบ Session ที่เคยล็อกอินค้างไว้ตอนเปิดแอป
+    window.addEventListener("DOMContentLoaded", () => {
+      try {
+        const saved = localStorage.getItem(STORAGE_KEY);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (parsed.user && parsed.pass) {
+            document.getElementById("loginUser").value = parsed.user;
+            document.getElementById("loginPass").value = parsed.pass;
+            login(true);
+          }
+        }
+      } catch (_) {
+        localStorage.removeItem(STORAGE_KEY);
+      }
+    });
   </script>
 </body>
 </html>
