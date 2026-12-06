@@ -63,7 +63,28 @@
     let names = Array.from({ length: NUM_CH }, (_, i) => `สวิตช์ที่ ${i + 1}`);
     let eventSource = null;
 
-    // ฟังก์ชันเข้าสู่ระบบ (รองรับทั้งกดปุ่มเอง และ Auto-Login)
+    // ดึงสถานะล่าสุดจาก Firebase แบบตรงๆ (ใช้ตอนเข้าหน้าแผงหรือกลับมาเปิดแอป)
+    async function fetchLatestStates() {
+      if (!currentUser) return;
+      try {
+        const res = await fetch(`${DB_URL}/users/${encodeURIComponent(currentUser)}.json`);
+        const data = await res.json();
+        if (!data) return;
+
+        if (Array.isArray(data.names)) {
+          for (let i = 0; i < NUM_CH; i++) {
+            if (data.names[i]) names[i] = data.names[i];
+          }
+        }
+        if (Array.isArray(data.relays)) {
+          for (let i = 0; i < NUM_CH; i++) {
+            states[i] = Boolean(data.relays[i]);
+          }
+        }
+        renderSwitches();
+      } catch (_) {}
+    }
+
     async function login(isAuto = false) {
       const userInput = document.getElementById("loginUser");
       const passInput = document.getElementById("loginPass");
@@ -87,7 +108,6 @@
         const data = await res.json();
 
         if (!data || data.password !== p) {
-          // ถ้ารหัสผิดหรือบอร์ดยังไม่เคยออนไลน์ ให้ล้างค่าจำเก่าออก
           localStorage.removeItem(STORAGE_KEY);
           errEl.textContent = "ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง (หรือบอร์ดยังไม่เคยออนไลน์)";
           btnEl.disabled = false;
@@ -95,21 +115,19 @@
           return;
         }
 
-        // บันทึก Session ลงเครื่องถาวรจนกว่าจะกดออกจากระบบ
         localStorage.setItem(STORAGE_KEY, JSON.stringify({ user: u, pass: p }));
-
         currentUser = u;
+
         document.getElementById("userBadge").textContent = `บัญชี: ${u}`;
         document.getElementById("loginCard").classList.add("hidden");
         document.getElementById("panelCard").classList.remove("hidden");
 
-        // โหลดชื่อสวิตช์เดิมถ้ามีในฐานข้อมูล
-        if (data.names && Array.isArray(data.names)) {
+        if (Array.isArray(data.names)) {
           for (let i = 0; i < NUM_CH; i++) {
             if (data.names[i]) names[i] = data.names[i];
           }
         }
-        if (data.relays && Array.isArray(data.relays)) {
+        if (Array.isArray(data.relays)) {
           for (let i = 0; i < NUM_CH; i++) {
             states[i] = Boolean(data.relays[i]);
           }
@@ -125,7 +143,8 @@
       }
     }
 
-    // ออกจากระบบและล้างค่าที่จำไว้ในเครื่อง
+    // ออกจากระบบ: ออกจากหน้าแผงและปิดสตรีม แต่ "ไม่ล้างสถานะ relays ใน Firebase"
+    // สวิตช์ที่เปิดค้างไว้จะยังเปิดอยู่จนกว่าจะกดปิดเอง
     function logout() {
       localStorage.removeItem(STORAGE_KEY);
       if (eventSource) {
@@ -139,7 +158,6 @@
       document.getElementById("loginCard").classList.remove("hidden");
     }
 
-    // สร้างรายการสวิตช์ 12 ช่อง
     function renderSwitches() {
       const list = document.getElementById("switchList");
       list.innerHTML = "";
@@ -161,7 +179,7 @@
       }
     }
 
-    // สลับสถานะเปิด-ปิดส่งขึ้น Firebase
+    // กดเปิดหรือปิดในแอป: ส่งค่าใหม่ขึ้น Firebase และคงค้างไว้อย่างนั้นจนกว่าจะกดปิดอีกที
     async function toggleSwitch(idx) {
       const nextState = !states[idx];
       states[idx] = nextState;
@@ -174,10 +192,10 @@
         });
       } catch (e) {
         alert("ส่งคำสั่งไม่สำเร็จ กรุณาลองใหม่");
+        await fetchLatestStates();
       }
     }
 
-    // เปลี่ยนชื่อสวิตช์แต่ละช่องและบันทึกลง Firebase
     async function renameSwitch(idx) {
       const newName = prompt(`ตั้งชื่อใหม่สำหรับ CH ${idx + 1}:`, names[idx]);
       if (newName === null) return;
@@ -196,32 +214,54 @@
       }
     }
 
-    // ซิงก์สถานะเรียลไทม์เมื่อมีการกดปุ่มจริงที่บอร์ด ESP32
+    // ฟังการเปลี่ยนแปลงเรียลไทม์จาก Firebase (รองรับทั้งกดในแอปและกดปุ่มจริงหน้างานที่ ESP32)
     function startRealtimeSync() {
       if (eventSource) eventSource.close();
       const url = `${DB_URL}/users/${encodeURIComponent(currentUser)}/relays.json`;
       eventSource = new EventSource(url);
 
+      const applyRelayPayload = (data, path) => {
+        if (data === null || data === undefined) return;
+        if (path === "/" || path === "") {
+          if (Array.isArray(data)) {
+            for (let i = 0; i < NUM_CH; i++) {
+              if (data[i] !== undefined && data[i] !== null) {
+                states[i] = Boolean(data[i]);
+              }
+            }
+          } else if (typeof data === "object") {
+            Object.keys(data).forEach((k) => {
+              const idx = parseInt(k, 10);
+              if (!isNaN(idx) && idx >= 0 && idx < NUM_CH && data[k] !== null) {
+                states[idx] = Boolean(data[k]);
+              }
+            });
+          }
+        } else {
+          const cleanKey = path.replace(/^\/+|\/+$/g, "");
+          const idx = parseInt(cleanKey, 10);
+          if (!isNaN(idx) && idx >= 0 && idx < NUM_CH) {
+            states[idx] = Boolean(data);
+          }
+        }
+        renderSwitches();
+      };
+
       const handleUpdate = (e) => {
         try {
           const payload = JSON.parse(e.data);
-          if (!payload || payload.data === null) return;
-          if (payload.path === "/") {
-            if (Array.isArray(payload.data)) {
-              for (let i = 0; i < NUM_CH; i++) states[i] = Boolean(payload.data[i]);
-            }
-          } else {
-            const idx = parseInt(payload.path.replace("/", ""), 10);
-            if (!isNaN(idx) && idx >= 0 && idx < NUM_CH) {
-              states[idx] = Boolean(payload.data);
-            }
-          }
-          renderSwitches();
+          if (!payload) return;
+          applyRelayPayload(payload.data, payload.path || "/");
         } catch (_) {}
       };
 
       eventSource.addEventListener("put", handleUpdate);
       eventSource.addEventListener("patch", handleUpdate);
+
+      // กรณีการเชื่อมต่อ SSE ขาดตอนสลับแอป ให้ดึงค่าล่าสุดซ้ำเมื่อกลับมาหน้าจอ
+      eventSource.onerror = () => {
+        fetchLatestStates();
+      };
     }
 
     function escapeHtml(str) {
@@ -230,7 +270,14 @@
       }[m]));
     }
 
-    // ตรวจสอบ Session ที่เคยล็อกอินค้างไว้ตอนเปิดแอป
+    // เมื่อสลับกลับมาเปิดแอปหรือเปิดหน้าเว็บอีกครั้ง ให้ดึงสถานะล่าสุดและเปิดสตรีมใหม่ทันที
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && currentUser) {
+        fetchLatestStates();
+        startRealtimeSync();
+      }
+    });
+
     window.addEventListener("DOMContentLoaded", () => {
       try {
         const saved = localStorage.getItem(STORAGE_KEY);
